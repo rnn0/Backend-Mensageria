@@ -1,0 +1,133 @@
+version: "3.9"
+
+# ──────────────────────────────────────────────────────────
+# Backend de Mensageria — Docker Compose
+# Sobe: Eclipse Mosquitto (MQTT) + RabbitMQ (AMQP)
+# ──────────────────────────────────────────────────────────
+
+services:
+
+  # ── Eclipse Mosquitto (MQTT) ────────────────────────────
+  mosquitto:
+    image: eclipse-mosquitto:latest
+    container_name: mosquitto
+    restart: unless-stopped
+    ports:
+      - "1883:1883"    # MQTT TCP
+      - "9001:9001"    # MQTT WebSocket
+    volumes:
+      - ./config/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./config/passwd:/mosquitto/config/passwd:ro
+      - mosquitto_data:/mosquitto/data
+      - mosquitto_log:/mosquitto/log
+    healthcheck:
+      test: ["CMD", "mosquitto_sub", "-t", "$$SYS/#", "-C", "1", "-i", "healthcheck", "-W", "3"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ── RabbitMQ (AMQP) ────────────────────────────────────
+  rabbitmq:
+    image: rabbitmq:3-management
+    container_name: rabbitmq
+    restart: unless-stopped
+    ports:
+      - "5672:5672"      # AMQP
+      - "15672:15672"    # Management UI (http://localhost:15672)
+    environment:
+      RABBITMQ_DEFAULT_USER: admin
+      RABBITMQ_DEFAULT_PASS: admin123
+      RABBITMQ_DEFAULT_VHOST: /
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # ── MQTT Publisher ──────────────────────────────────────
+  mqtt_publisher:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.python
+    container_name: mqtt_publisher
+    restart: unless-stopped
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+    environment:
+      MQTT_HOST: mosquitto
+      MQTT_PORT: 1883
+      MQTT_USER: admin
+      MQTT_PASS: admin123
+      MQTT_QOS: 1
+      MQTT_INTERVAL: 3
+    command: python mqtt/publisher.py
+    volumes:
+      - .:/app
+
+  # ── MQTT Subscriber ─────────────────────────────────────
+  mqtt_subscriber:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.python
+    container_name: mqtt_subscriber
+    restart: unless-stopped
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+    environment:
+      MQTT_HOST: mosquitto
+      MQTT_PORT: 1883
+      MQTT_USER: admin
+      MQTT_PASS: admin123
+      MQTT_QOS: 1
+    command: python mqtt/subscriber.py
+    volumes:
+      - .:/app
+
+  # ── AMQP Publisher ──────────────────────────────────────
+  amqp_publisher:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.python
+    container_name: amqp_publisher
+    restart: unless-stopped
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: admin
+      RABBITMQ_PASS: admin123
+      AMQP_INTERVAL: 3
+    command: python amqp/publisher.py
+    volumes:
+      - .:/app
+
+  # ── AMQP Subscriber ─────────────────────────────────────
+  amqp_subscriber:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.python
+    container_name: amqp_subscriber
+    restart: unless-stopped
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: admin
+      RABBITMQ_PASS: admin123
+      AMQP_PREFETCH: 10
+    command: python amqp/subscriber.py
+    volumes:
+      - .:/app
+
+volumes:
+  mosquitto_data:
+  mosquitto_log:
+  rabbitmq_data:
